@@ -37,22 +37,13 @@ MorphDraft operates during decoding, after prompt prefill. The current prototype
 
 ```mermaid
 flowchart TD
-    A["Editing instruction and original source"] --> B["GPU: prefill prompt"]
-    B --> C["CPU: inspect committed output<br/>Initially empty"]
-    C --> D["Align completed assignments with source<br/>Learn and validate rules when examples exist"]
-    D --> E{"Draft available from<br/>rewritten-source index?"}
-    E -- Yes --> F["Propose up to 8 tokens"]
-    E -- No --> G["Try ordinary indexed n-gram retrieval"]
-    G --> H{"Fallback draft available?"}
-    H -- Yes --> F
-    H -- No --> I["GPU: ordinary next-token prediction"]
-    F --> J["GPU: verify draft against greedy predictions"]
-    J --> K["Commit matching prefix and target correction<br/>or bonus token; discard unused KV states"]
-    I --> L["Update committed output"]
-    K --> L
-    L --> M{"EOS or output limit?"}
-    M -- No --> C
-    M -- Yes --> N["Return output"]
+    A["You provide code and an editing request"] --> B["GPU reads the request and makes the first edits"]
+    B --> C["CPU learns the repeated edit pattern"]
+    C --> D["CPU suggests the next few tokens"]
+    D --> E["GPU checks the suggestions and accepts matches"]
+    E --> F["Keep accepted tokens and use GPU corrections"]
+    F -->|"Repeat until finished"| C
+    F --> G["Return the edited code"]
 ```
 
 Only completed, committed statements teach the rule learner. Unverified drafts never become training examples. On a mismatch, tokens after the matching prefix are discarded and the target supplies the correction. An entirely accepted draft can also produce one extra target token. These steps are implemented in [the decoding loop](research/gpu_experiment/benchmark.py) and [CPU proposer](research/gpu_experiment/proposers.py).
