@@ -1,11 +1,15 @@
 # MorphDraft: Transformation-Aware Drafting for Speculative Decoding with CPU Learning and GPU Verification
 
-**Draft manuscript · November 24, 2026**  
+**Draft manuscript · Updated December 1, 2026**  
 Exploratory single-GPU study. Results describe a restricted prototype and constructed workloads.
 
 ## Abstract
 
-Repeated code edits contain regularities that exact token matching cannot directly represent: an API can change names, acquire arguments, or reorder existing arguments across many statements. We investigate whether a CPU can infer these transformations from an ongoing generation and use them to propose longer continuations for a GPU language model. MorphDraft aligns completed output statements with input code, induces symbolic edit rules through joint anti-unification, and indexes a rewritten copy of the source. A target model verifies every proposed token. In a custom Transformers implementation using Qwen2.5-Coder-7B-Instruct on an NVIDIA A100, MorphDraft achieves 205.55 generated tokens/s, compared with 132.52 for indexed n-gram speculation and 153.24 for a one-example edit heuristic. These correspond to 55.1% and 34.1% higher pooled throughput across eight constructed cases and five timing repetitions. All 160 measured outputs match ordinary greedy decoding token for token. Gains concentrate on repeated transformations, especially argument reordering; unchanged and isolated-edit controls incur small slowdowns. This study supports online CPU rule induction as a promising drafting mechanism, while leaving real-repository evaluation, serving integration, broader novelty validation, and NVIDIA CPU measurements open.
+Repetitive code edits, including API migrations and argument reordering, offer opportunities to reuse source code during language-model inference. Retrieval-based speculative decoding exploits exact token matches, but structural changes can repeatedly interrupt otherwise reusable continuations. As a result, predictable edits still require many sequential target-model invocations.
+
+We present MorphDraft, a CPU–GPU decoding prototype that turns patterns in completed edits into speculative continuations. The key insight is that the target model's committed output provides examples from which the CPU can infer reusable transformations during generation. MorphDraft aligns completed statements with their source counterparts, generalizes pairs of edits into symbolic rewrite rules, and checks those rules against prior observations. It then rewrites a copy of the source and indexes the transformed text for draft retrieval, falling back to ordinary n-gram matching when necessary. The GPU verifies each draft against the target's greedy predictions, accepts the matching prefix, and discards uncommitted cache states. This approach requires neither an auxiliary neural draft model nor model-weight updates.
+
+We implement MorphDraft in a custom Transformers decoding loop and evaluate Qwen2.5-Coder-7B-Instruct on an NVIDIA A100 with an Intel Xeon host, at batch size and concurrency one. Across eight constructed Python editing cases with five timing repetitions per method, MorphDraft achieves a pooled throughput of 205.55 generated tokens/s—1.55× indexed n-gram speculation, 1.34× a one-example edit heuristic, and 5.01× ordinary greedy decoding. It reduces decode/verification calls by 37.9% relative to n-gram speculation, and all measured speculative outputs match their ordinary greedy references token-for-token. Benefits are greatest for repeated argument reordering, while unchanged and isolated-edit cases incur small overheads.
 
 ## 1 Introduction
 
@@ -26,6 +30,8 @@ The contribution is an exploratory combination of online symbolic edit induction
 **Code editing and transformation learning.** EfficientEdit studies edit-oriented speculative decoding for code editing [5]. EditLord learns code-transformation rules to improve editing models [6]. Getafix learns generalized code-fix patterns and illustrates the established role of anti-unification in program transformation [7]. MorphDraft's candidate distinction is its use of rules induced during the current target generation to construct speculative text on the CPU. An exhaustive novelty assessment and direct experimental comparisons remain necessary.
 
 ## 3 Method
+
+MorphDraft divides the work into five steps. First, it observes completed edits and matches them to original assignments using unchanged assignment names. Second, it compares two edits from the same API family to learn a reusable transformation. Third, it checks that transformation against earlier matching observations and discards conflicting rules. Fourth, the CPU applies valid rules to a copy of the source and retrieves short token drafts. Finally, the GPU verifies the drafts and commits only tokens consistent with its own greedy choices. The CPU learns symbolic rules; it does not distill or train a neural model.
 
 ### 3.1 Setting and information boundary
 
@@ -91,6 +97,50 @@ where `a` is the number of accepted draft tokens and CPU cost includes amortized
 
 The current CPU implementation reparses a growing prefix and can rewrite the whole source. It has neither constant-time updates nor an enforced memory or CPU budget. A bounded n-gram query window does not make the entire proposer constant-cost. Longer contexts and many concurrent requests could change the cost balance substantially.
 
+### 3.6 Decoding control flow
+
+Figure 1 shows the main execution steps. The GPU first processes the editing request and original source during prefill. Decoding then alternates CPU proposal work with GPU generation or verification. Before enough completed edits exist to learn a rule, MorphDraft can use ordinary n-gram drafts; if no draft is available, the target generates the next token normally. CPU learning and GPU execution are sequential in the current implementation, not overlapped.
+
+![MorphDraft decoding control flow](control-flow.png)
+
+**Figure 1.** Simplified execution flow. The repeated CPU–GPU loop occurs during decoding, after prefill. The GPU remains the authority for every committed token; ordinary n-gram retrieval and single-token generation provide fallbacks when no transformation-based draft is available.
+
+Only completed, committed statements become observations for the rule learner. Rejected draft tokens never become learning examples. If a draft mismatches, the target supplies the correction; if it matches entirely, the target can supply an additional bonus token. Generation stops at EOS or the output limit.
+
+### 3.7 Worked example
+
+Consider the instruction: replace `old_send` with `client.send` and swap the two positional arguments. The following example illustrates the mechanism; it is not an additional measured benchmark.
+
+```python
+def send_messages():
+    r1 = old_send(alice, msg1)
+    r2 = old_send(bob, msg2)
+    r3 = old_send(carol, msg3)
+    r4 = old_send(david, msg4)
+```
+
+Suppose the target commits these two completed statements during decoding:
+
+```python
+    r1 = client.send(msg1, alice)
+    r2 = client.send(msg2, bob)
+```
+
+The CPU uses the preserved names `r1` and `r2` to align each edit with its original assignment. Joint generalization identifies the argument correspondence:
+
+```text
+old_send(A, B)  =>  client.send(B, A)
+```
+
+Here `A` and `B` stand for matched syntax subtrees. Applying the rule to the source makes the remaining transformed statements available for retrieval:
+
+```python
+    r3 = client.send(msg3, carol)
+    r4 = client.send(msg4, david)
+```
+
+These lines are candidate text, not directly committed output. MorphDraft tokenizes the rewritten source and retrieves up to eight following tokens when the current output suffix matches its index. The GPU verifies each token block and accepts only the matching prefix. The benefit comes from verifying several useful tokens in one model pass rather than generating every token in a separate pass. If the model's continuation differs, verification preserves that behavior instead of forcing the inferred edit.
+
 ## 4 Experimental Setup
 
 ### 4.1 Model and hardware
@@ -126,11 +176,13 @@ Pooled throughput is total generated tokens divided by total request wall time. 
 
 **Table 1.** Pooled results over forty requests per method. Call counts exclude prefill. Every method produces the same 9,015 output tokens across its requests.
 
+The ordinary greedy baseline runs the GPU target for every next-token prediction. Indexed n-gram speculation adds CPU proposals copied from existing token sequences. The one-example heuristic applies a restricted edit after one observation, while MorphDraft generalizes two completed edits into symbolic rules. Every speculative method retains GPU verification; the comparison measures complete decoding approaches, not CPU-versus-GPU implementations of the same edit algorithm.
+
 MorphDraft improves pooled throughput by 55.1% over indexed n-gram lookup, by 34.1% over the heuristic, and by approximately 5.01 times over ordinary decoding. Relative to indexed n-gram lookup, it reduces decode/verification calls by 37.9%. These are workload-level ratios, not uniform per-task gains.
 
 ![MorphDraft throughput results](results.png)
 
-**Figure 1.** Left: pooled throughput across all cases and repetitions. Right: MorphDraft throughput divided by indexed n-gram throughput using each case's median request performance. The dashed line denotes equal throughput. The controls expose overhead when reusable transformations are absent.
+**Figure 2.** Left: pooled throughput across all cases and repetitions. Right: MorphDraft throughput divided by indexed n-gram throughput using each case's median request performance. The dashed line denotes equal throughput. The controls expose overhead when reusable transformations are absent.
 
 ### 5.2 Where the improvement comes from
 
@@ -185,6 +237,16 @@ The stronger heuristic is an essential limitation on the claim: simple edits oft
 
 For a submission, the highest priorities are real-code tasks with held-out edit families, direct comparisons with current retrieval and edit-oriented speculative systems, multiple target models, context-length and concurrency scaling, CPU profiling, and end-to-end serving integration. A Grace or other NVIDIA CPU study would require matched software settings and direct hardware measurements; no such performance claim follows from this Intel-host experiment.
 
+### 6.1 Proposed integration with vLLM
+
+MorphDraft is not currently integrated with or benchmarked in vLLM. A potential integration point is the inference engine's speculative token proposer: the CPU would supply candidate token IDs, while the engine would retain responsibility for scheduling, target verification, token acceptance, and KV-cache management. vLLM documents n-gram speculation and experimental custom speculators [9], suggesting an extension path rather than establishing drop-in compatibility.
+
+Each request would require isolated state containing its original source, committed output, observed edits, active rules, and retrieval indexes. The benchmark currently receives the original source as a separate task field; a serving adapter would need an explicit source-input contract or a reliable extraction mechanism. Only committed target tokens should update the learner. Preemption, resumption, and cancellation must preserve or safely reconstruct request state without mixing observations between requests.
+
+The prototype's Transformers cache-cropping calls would need to be replaced by the engine's own speculative execution and KV-management facilities. Batching, tokenization, and CPU-to-GPU synchronization also require engineering. Whole-prefix parsing and whole-source rewriting would need bounded work budgets so one request's proposer does not stall unrelated requests. CPU/GPU overlap and adaptive draft lengths are possible optimizations, not implemented features.
+
+An initial integration should use greedy decoding and compare three configurations of the same engine: ordinary decoding, built-in n-gram speculation, and MorphDraft. Evaluation should measure output agreement, acceptance rate, end-to-end latency, CPU overhead, and serving throughput across concurrency levels and edit workloads. Stochastic sampling requires an appropriate acceptance procedure beyond the current greedy verifier. The measured 1.55× improvement over indexed n-gram speculation is specific to this batch-one Transformers experiment; it is not a measured vLLM speedup.
+
 ## 7 Conclusion
 
 MorphDraft uses online CPU symbolic learning to turn repeated edits into speculative continuations for GPU verification. On a restricted eight-case experiment, it increases pooled throughput from 132.52 to 205.55 tokens/s over indexed n-gram lookup while preserving every tested greedy output. Argument reordering provides the clearest benefit; simpler edits favor a cheaper heuristic, and non-repetitive controls expose overhead. The result motivates a broader study of transformation-aware drafting, with novelty and deployment value still to be established beyond this prototype.
@@ -206,6 +268,8 @@ MorphDraft uses online CPU symbolic learning to turn repeated edits into specula
 [7] Bader, J., Scott, A., Pradel, M., and Chandra, S. **Getafix: Learning to Fix Bugs Automatically.** 2019. https://arxiv.org/abs/1902.06111
 
 [8] Liu, R., et al. **AdaPLD: Adaptive Retrieval and Reuse for Efficient Model-Free Speculative Decoding.** 2026. https://arxiv.org/abs/2606.05742
+
+[9] vLLM contributors. **Speculative Decoding.** Documentation, accessed December 1, 2026. https://docs.vllm.ai/en/latest/features/speculative_decoding/
 
 ## Appendix A Reproducibility and Artifact Scope
 

@@ -41,7 +41,33 @@ fig.savefig(ROOT/'results.png',dpi=220,bbox_inches='tight')
 fig.savefig(ROOT/'results-figure.pdf',bbox_inches='tight')
 plt.close(fig)
 
+# Simple, reproducible overview of the implemented sequential decoding loop.
+fig,ax=plt.subplots(figsize=(7.4,5.2))
+ax.set_xlim(0,1); ax.set_ylim(0,1); ax.axis('off')
+steps=[('Provide code and an editing request','#f1f5f7'),
+       ('GPU reads the request and makes the first edits','#e8eff7'),
+       ('CPU learns the repeated edit pattern','#e2efec'),
+       ('CPU suggests the next few tokens','#e2efec'),
+       ('GPU checks suggestions and commits matching tokens\nplus its correction or bonus token','#e8eff7'),
+       ('Return the edited code when finished','#f1f5f7')]
+ys=[.93,.77,.61,.45,.27,.07]
+for (label,color),y in zip(steps,ys):
+    ax.text(.46,y,label,ha='center',va='center',fontsize=10,
+            bbox=dict(boxstyle='round,pad=0.65',facecolor=color,edgecolor='#537a9e'))
+for first,second in zip(ys,ys[1:]):
+    ax.annotate('',xy=(.46,second+.055),xytext=(.46,first-.05),
+                arrowprops=dict(arrowstyle='->',color='#263545',lw=1.3))
+ax.annotate('',xy=(.83,.61),xytext=(.83,.27),
+            arrowprops=dict(arrowstyle='->',connectionstyle='bar,fraction=0.25',
+                            color='#125e56',lw=1.3))
+ax.text(.92,.44,'Repeat during\ndecoding',ha='center',va='center',fontsize=9,color='#125e56')
+fig.tight_layout()
+fig.savefig(ROOT/'control-flow.png',dpi=200,bbox_inches='tight')
+plt.close(fig)
+
 fontdir=Path('/usr/share/fonts/truetype/dejavu')
+if not fontdir.exists():
+    fontdir=Path(matplotlib.get_data_path())/'fonts/ttf'
 for name,file in [('Body','DejaVuSerif.ttf'),('BodyBold','DejaVuSerif-Bold.ttf'),('Sans','DejaVuSans.ttf'),('SansBold','DejaVuSans-Bold.ttf'),('Mono','DejaVuSansMono.ttf')]:
     pdfmetrics.registerFont(TTFont(name,str(fontdir/file)))
 pdfmetrics.registerFontFamily('Body',normal='Body',bold='BodyBold',italic='Body',boldItalic='BodyBold')
@@ -66,8 +92,20 @@ lines=raw.splitlines(); story=[]; i=0
 while i<len(lines):
     line=lines[i]
     if not line.strip(): i+=1; continue
-    if line=='![MorphDraft throughput results](results.png)':
-        story.append(Image(str(ROOT/'results.png'),width=475,height=173)); i+=1; continue
+    if line in ('![MorphDraft throughput results](results.png)',
+                '![MorphDraft decoding control flow](control-flow.png)'):
+        flow='control-flow' in line
+        picture=Image(str(ROOT/('control-flow.png' if flow else 'results.png')),
+                      width=440 if flow else 475,height=309 if flow else 173)
+        following=i+1
+        while following<len(lines) and not lines[following].strip(): following+=1
+        if following<len(lines) and lines[following].startswith('**Figure'):
+            story.append(KeepTogether([picture,Spacer(1,5),
+                Paragraph(inline(lines[following]),styles['CaptionPaper'])]))
+            i=following+1
+        else:
+            story.append(picture); i+=1
+        continue
     if line.startswith('```'):
         lang=line[3:]; buf=[]; i+=1
         while i<len(lines) and not lines[i].startswith('```'): buf.append(lines[i]); i+=1
@@ -96,7 +134,7 @@ while i<len(lines):
     if line.startswith('## '): story.append(Paragraph(inline(line[3:]),styles['PaperH1'])); i+=1; continue
     if line.startswith('### '): story.append(Paragraph(inline(line[4:]),styles['PaperH2'])); i+=1; continue
     buf=[line]; i+=1
-    while i<len(lines) and lines[i].strip() and not lines[i].startswith(('#','|','```','{{FIGURE}}')): buf.append(lines[i]); i+=1
+    while i<len(lines) and lines[i].strip() and not lines[i].startswith(('#','|','```','![','{{FIGURE}}')): buf.append(lines[i]); i+=1
     text=' '.join(buf)
     style=styles['CaptionPaper'] if text.startswith(('**Table','**Figure','**Draft')) else styles['PaperBody']
     story.append(Paragraph(inline(text),style))
