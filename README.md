@@ -23,13 +23,13 @@ This is a restricted mechanism study, not a production vLLM benchmark. The one-e
 
 ## How it works
 
-1. Align completed generated assignments with original assignments using unique preserved target identifiers.
-2. Group examples by the original API and jointly generalize two source/output pairs, sharing holes across both patterns.
-3. Validate rules against prior matching observations and remove conflicting rules.
-4. Apply rules to the original source, tokenize the transformed text, and retrieve drafts with indexed n-gram lookup.
-5. Verify drafts using the target's greedy choices and roll back unused KV states. Fall back to ordinary matching when needed.
+1. **Observe completed edits.** Match statements the model has finished generating to their original versions using unchanged assignment names.
+2. **Learn the repeated pattern.** Compare two edits of the same API to identify a reusable transformation, such as renaming a function, adding an argument, or swapping arguments.
+3. **Check the rule.** Confirm that the transformation reproduces earlier matching edits. Discard it if new observations conflict.
+4. **Draft upcoming code on the CPU.** Apply the learned rules to a copy of the original code, convert it into tokens, and retrieve short continuations using indexed n-gram matching. Use ordinary n-gram matching when the transformed source provides no draft.
+5. **Verify on the GPU.** Check each draft against the target model’s greedy predictions. Accept the matching tokens, use the model’s correction at the first mismatch, and discard unused attention-cache (KV) states.
 
-The current implementation supports straight-line Python functions and normalizes formatting with Python ASTs. Rich program alignment remains future work. The method identifier `rules` is retained in code and saved records so the benchmark remains reproducible.
+The prototype currently handles Python functions containing simple sequences of assignments. It uses Python abstract syntax trees (ASTs) to analyze and rewrite code, which standardizes formatting. Matching edits across more complex programs remains future work. The implementation and saved results use the name `rules` for MorphDraft to preserve benchmark reproducibility.
 
 ## Repository contents
 
