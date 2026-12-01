@@ -31,6 +31,83 @@ This is a restricted mechanism study, not a production vLLM benchmark. The one-e
 
 The prototype currently handles Python functions containing simple sequences of assignments. It uses Python abstract syntax trees (ASTs) to analyze and rewrite code, which standardizes formatting. Matching edits across more complex programs remains future work. The implementation and saved results use the name `rules` for MorphDraft to preserve benchmark reproducibility.
 
+## Decoding control flow
+
+MorphDraft operates during decoding, after prompt prefill. The current prototype alternates CPU proposal work and GPU execution; it does not overlap them.
+
+```mermaid
+flowchart TD
+    A["Editing instruction and original source"] --> B["GPU: prefill prompt"]
+    B --> C["CPU: inspect committed output<br/>Initially empty"]
+    C --> D["Align completed assignments with source<br/>Learn and validate rules when examples exist"]
+    D --> E{"Draft available from<br/>rewritten-source index?"}
+    E -- Yes --> F["Propose up to 8 tokens"]
+    E -- No --> G["Try ordinary indexed n-gram retrieval"]
+    G --> H{"Fallback draft available?"}
+    H -- Yes --> F
+    H -- No --> I["GPU: ordinary next-token prediction"]
+    F --> J["GPU: verify draft against greedy predictions"]
+    J --> K["Commit matching prefix and target correction<br/>or bonus token; discard unused KV states"]
+    I --> L["Update committed output"]
+    K --> L
+    L --> M{"EOS or output limit?"}
+    M -- No --> C
+    M -- Yes --> N["Return output"]
+```
+
+Only completed, committed statements teach the rule learner. Unverified drafts never become training examples. On a mismatch, tokens after the matching prefix are discarded and the target supplies the correction. An entirely accepted draft can also produce one extra target token. These steps are implemented in [the decoding loop](research/gpu_experiment/benchmark.py) and [CPU proposer](research/gpu_experiment/proposers.py).
+
+## Worked example
+
+Suppose the instruction is: **replace `old_send` with `client.send` and swap its two positional arguments.** This is an illustrative example, not an additional measured benchmark.
+
+Original source:
+
+```python
+def send_messages():
+    r1 = old_send(alice, msg1)
+    r2 = old_send(bob, msg2)
+    r3 = old_send(carol, msg3)
+    r4 = old_send(david, msg4)
+```
+
+During decoding, the target first commits two completed edits, potentially using ordinary n-gram speculation along the way:
+
+```python
+    r1 = client.send(msg1, alice)
+    r2 = client.send(msg2, bob)
+```
+
+The CPU matches `r1` and `r2` to their original assignments. It generalizes the two pairs together, retaining the relationship between arguments in the original and edited calls:
+
+```text
+Original pattern:  old_send(A, B)
+Edited pattern:    client.send(B, A)
+```
+
+Here `A` and `B` are placeholders for syntax subtrees. The CPU applies this rule to a copy of the source, making the remaining transformed statements available for retrieval:
+
+```python
+    r3 = client.send(msg3, carol)
+    r4 = client.send(msg4, david)
+```
+
+MorphDraft does not commit these entire lines directly. It tokenizes the rewritten source and retrieves short drafts matching the current output suffix, up to eight tokens at a time. The GPU checks each draft, accepting only the prefix that matches its own greedy choices. This can reduce sequential model calls while preserving the model's behavior, including any editing mistakes.
+
+## Integration with an inference engine such as vLLM
+
+**Status: proposed integration, not implemented or benchmarked.** MorphDraft currently runs in a custom Transformers loop. Its natural integration point is a speculative token proposer within an inference engine. vLLM documents [speculative decoding](https://docs.vllm.ai/en/latest/features/speculative_decoding/), including n-gram methods and experimental custom speculators; this provides a potential extension path, not evidence of drop-in compatibility.
+
+An integration would need to:
+
+1. Maintain isolated per-request source code, committed output, observed edits, rules, and retrieval indexes. The current benchmark supplies the original source separately; a serving adapter would need an explicit way to receive or extract it.
+2. Feed only committed target tokens back into the CPU learner and return draft token IDs to the engine's speculative verification path.
+3. Use the engine's scheduler, acceptance logic, and KV-cache management rather than copying the prototype's Transformers cache-cropping calls.
+4. Handle batching, request preemption and cancellation, tokenizer boundaries, and CPU-to-GPU synchronization. Bound proposal work so CPU parsing and rewriting do not stall other requests.
+5. Start with greedy decoding, then evaluate correctness and performance against the same engine with speculation disabled and with its built-in n-gram proposer. Stochastic sampling requires an appropriate speculative acceptance procedure beyond the prototype's greedy verifier.
+
+CPU/GPU overlap and adaptive draft lengths are possible future optimizations. Their benefit must be measured, along with request latency, acceptance rates, CPU overhead, and throughput at realistic concurrency. The reported 1.55× gain over indexed n-gram speculation is specific to the existing batch-one Transformers experiment and is not a vLLM speedup claim.
+
 ## Repository contents
 
 - `paper/`: manuscript, PDF, figure, paper builder, and family-bootstrap analysis.
