@@ -152,7 +152,7 @@ python -m pip install -r requirements-paper.txt
 python paper/build_paper.py
 ```
 
-The PDF builder uses DejaVu fonts from `/usr/share/fonts/truetype/dejavu` (on Debian/Ubuntu, install `fonts-dejavu-core`). Figures read the saved measured summary; they do not rerun inference.
+The builder requires `pdflatex` and the LaTeX packages listed in `requirements-paper.txt` (on Debian/Ubuntu, install `texlive-latex-recommended`, `texlive-latex-extra`, and `texlive-fonts-recommended`). It converts `paper/manuscript.md` into the inspectable `paper/MorphDraft-paper.tex` and typesets a two-column, US-letter paper. Figures read the saved measured summary; rebuilding does not rerun inference.
 
 ## Provenance and third-party material
 

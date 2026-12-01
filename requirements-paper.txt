@@ -1,4 +1,6 @@
+# System dependency: pdflatex with geometry, times, graphicx, booktabs,
+# listings, amsmath, xcolor, hyperref, microtype, and caption (TeX Live).
+# Optional: balance (preprint collection) balances the final page's columns.
 matplotlib>=3.8
-reportlab>=4.0
 PyMuPDF>=1.24
 Pillow>=10
