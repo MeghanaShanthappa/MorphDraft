@@ -8,12 +8,12 @@ MorphDraft learns repeated code edits from a language model's already committed 
 
 ## Measured result
 
-| Method | Pooled generated tokens/s | Decode or verification calls |
-|---|---:|---:|
-| Ordinary greedy | 41.05 | 9,015 |
-| Indexed n-gram | 132.52 | 2,375 |
-| One-example heuristic | 153.24 | 2,005 |
-| MorphDraft | **205.55** | **1,475** |
+| Approach | How the edit is produced | Pooled measured throughput | Decode or verification calls |
+|---|---|---:|---:|
+| **GPU does the whole edit (ordinary greedy)** | Target LLM generates every token individually | **41.05 tokens/s** | 9,015 |
+| **CPU n-gram drafting + GPU verification** | CPU proposes copied token sequences | **132.52 tokens/s** | 2,375 |
+| **CPU simple edit heuristic + GPU verification** | CPU applies a pattern after one example | **153.24 tokens/s** | 2,005 |
+| **MorphDraft CPU rules + GPU verification** | CPU generalizes transformations from completed edits | **205.55 tokens/s** | **1,475** |
 
 MorphDraft delivers **55.1% higher pooled throughput than indexed n-gram** on eight constructed code-editing cases, with five timing repetitions and four methods: 160 measured requests. All outputs match ordinary greedy reference token IDs. The target model is Qwen2.5-Coder-7B-Instruct in BF16, on an NVIDIA A100 80GB PCIe GPU with an Intel Xeon Silver 4210R host CPU, batch size and concurrency one.
 
